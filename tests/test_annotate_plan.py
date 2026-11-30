@@ -47,14 +47,8 @@ delivery:
         encoding="utf-8",
     )
     (root / ".ollija" / "templates" / "delivery-guide.md").write_text(
-        (
-            Path(__file__).resolve().parents[1]
-            / "examples"
-            / "project"
-            / ".ollija"
-            / "templates"
-            / "delivery-guide.md"
-        ).read_text(encoding="utf-8"),
+        # Existing consumer templates may still request detailed commands and placement.
+        "${active_worktree}\n${placement}\nOwner selection recorded: `${delivery_selected_by_user}`\n${delivery_actions}",
         encoding="utf-8",
     )
 
@@ -105,7 +99,7 @@ def _render(content: str, *, config, plan_path: Path, active_worktree: Path) -> 
     )[0]
 
 
-def test_inserts_markerless_guide_after_frontmatter_before_first_heading(tmp_path: Path) -> None:
+def test_appends_markerless_guide_after_the_goal_and_exceptions(tmp_path: Path) -> None:
     config = _configured(tmp_path)
     plan_path = tmp_path / "docs" / "plans" / "example.md"
 
@@ -116,11 +110,9 @@ def test_inserts_markerless_guide_after_frontmatter_before_first_heading(tmp_pat
         active_worktree=tmp_path / ".worktrees" / "feat" / "example",
     )
 
-    assert annotated.index("<!-- BEGIN OLLIJA DELIVERY GUIDE -->") < annotated.index("# Example")
-    assert annotated.index("<!-- END OLLIJA DELIVERY GUIDE -->") < annotated.index(
-        "## Delivery Exceptions"
-    )
-    assert annotated.endswith("# Example\n\nPlan body.\n")
+    assert annotated.startswith(_plan())
+    assert annotated.index("## Delivery Exceptions") < annotated.index("<!-- BEGIN OLLIJA")
+    assert annotated.endswith("<!-- END OLLIJA DELIVERY GUIDE -->\n")
 
 
 def test_replaces_only_existing_generated_span_and_preserves_exception_bytes(
@@ -148,8 +140,8 @@ def test_replaces_only_existing_generated_span_and_preserves_exception_bytes(
     new_end = annotated.index("<!-- END OLLIJA DELIVERY GUIDE -->") + len(
         "<!-- END OLLIJA DELIVERY GUIDE -->"
     )
-    assert annotated[:new_start] == original[:old_start]
-    assert annotated[new_end:] == original[old_end:]
+    assert annotated[:new_start] == original[:old_start] + original[old_end:] + "\n"
+    assert annotated[new_end:] == "\n"
 
 
 def test_replacement_preserves_crlf_bytes_outside_the_marker_span(tmp_path: Path) -> None:
@@ -179,8 +171,8 @@ def test_replacement_preserves_crlf_bytes_outside_the_marker_span(tmp_path: Path
     new_end = annotated.index("<!-- END OLLIJA DELIVERY GUIDE -->") + len(
         "<!-- END OLLIJA DELIVERY GUIDE -->"
     )
-    assert annotated.encode("utf-8")[:new_start] == original.encode("utf-8")[:old_start]
-    assert annotated.encode("utf-8")[new_end:] == original.encode("utf-8")[old_end:]
+    assert annotated[:new_start] == original[:old_start] + original[old_end:] + "\r\n"
+    assert annotated[new_end:] == "\r\n"
 
 
 def test_identical_inputs_are_byte_identical_and_relocation_replaces_paths(tmp_path: Path) -> None:

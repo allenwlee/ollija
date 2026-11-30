@@ -27,9 +27,14 @@ worktrees, commit, push, deploy, or retry in the background.
 
 ## Planning contract
 
-Before selecting or creating a plan, run `ollija annotate-plan`. Use the exact `plan_path` in its
-JSON result and enrich that same file. After the final planning or review edit, run
-`ollija annotate-plan <plan-path>` again.
+On checkout or resume, run `ollija annotate-plan --find`. A missing result is normal.
+Create a plan with `ollija annotate-plan` when the task calls for a written plan.
+Use the returned `plan_path`. Refresh it after editing with `ollija annotate-plan <plan-path>`.
+
+When work follows a pinned roadmap, keep its numbered items and success conditions in
+the parent document. On a child branch, pass `--roadmap-item 'docs/plans/launch.md#item-3'`
+to annotation, using the actual parent path and item anchor. Record the child's evidence
+against that item. Only the parent's acceptance test can establish the workstream outcome.
 
 The generated guide is read-only. Current explicit owner instructions govern this task.
 Record departures in `## Delivery Exceptions` and reflect the selected route in metadata;

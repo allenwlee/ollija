@@ -150,7 +150,7 @@ def test_init_accepts_scp_remote_and_configurable_plan_directory(tmp_path: Path)
     assert (root / "plans").is_dir()
 
 
-def test_init_records_and_renders_configured_test_commands(tmp_path: Path) -> None:
+def test_init_records_test_commands_and_links_to_the_shared_contract(tmp_path: Path) -> None:
     root = _repository(tmp_path, remote="https://github.com/example/consumer.git")
 
     code, _ = _init(
@@ -171,7 +171,8 @@ def test_init_records_and_renders_configured_test_commands(tmp_path: Path) -> No
     code, result = _invoke(root, "annotate-plan")
     assert code == 0
     content = Path(str(result["plan_path"])).read_text(encoding="utf-8")
-    assert content.index("`python -m pytest`") < content.index("`python -m ruff check .`")
+    assert "(../../.ollija/project.yaml)" in content
+    assert "python -m pytest" not in content
 
 
 def test_init_requires_explicit_identity_when_remote_cannot_supply_it(tmp_path: Path) -> None:
@@ -386,7 +387,8 @@ def test_plan_only_annotation_has_no_deployment_or_worktree_guidance(tmp_path: P
     plan = Path(str(result["plan_path"]))
     content = plan.read_text(encoding="utf-8")
     assert "Profile: `plan-only`" in content
-    assert "No staging or production delivery authority" in content
+    assert "Delivery target: `on-request`" in content
+    assert "Owner selection recorded: `false`" in content
     for forbidden in (
         "Staging branch",
         "Production branch",

@@ -154,7 +154,14 @@ The operation is idempotent. It does not overwrite an existing project contract,
 skill, or conflicting template. Use `--no-install-agent-skill` if you want only the project files,
 or `--skills-directory` to select another shared skill root.
 
-Create or refresh the plan for the active branch:
+Look up the active branch's plan without creating or refreshing a file:
+
+```sh
+ollija annotate-plan --find
+```
+
+The result is `found`, `disabled`, or `missing`. A small change can proceed without a
+written plan. When a written plan is requested, create or refresh it:
 
 ```sh
 ollija annotate-plan
@@ -172,6 +179,27 @@ Before another workflow commits, pushes, or deploys, verify the guide without ch
 ```sh
 ollija annotate-plan path/to/returned-plan.md --check
 ```
+
+### Working from a pinned roadmap
+
+Keep the workstream's numbered items and their acceptance criteria in one parent plan.
+A child plan can record the exact item it serves:
+
+```sh
+ollija annotate-plan --roadmap-item 'docs/plans/launch.md#item-3'
+```
+
+Use a repository-relative Markdown path and the item's anchor. Keep a stable anchor in the
+parent, for example `<a id="item-3"></a>`. The pointer appears in child frontmatter and in
+lookup results. It can refer to a roadmap still on its own branch. Ollija records the pointer
+without checking out or updating the parent. Record local proof against the item and keep
+the overall acceptance decision in the parent.
+
+New guides sit at the foot of the plan. Explicitly refreshing an older plan moves its
+generated block there and preserves the surrounding human text, including exceptions.
+Newly initialized projects get a short guide with a link to their shared configuration.
+Existing projects keep their own templates. Delivery projects can adopt the compact example
+template and its companion `examples/project/.ollija/delivery.md` runbook together.
 
 ## Configuration
 
@@ -201,8 +229,8 @@ advanced profile; initialization deliberately does not invent deployment policy.
 
 ## Optional linked-worktree hook
 
-The example hook annotates named linked worktrees without blocking checkout when Ollija is
-unavailable or busy:
+The example hook reports the existing plan for a named linked worktree. Checkout remains
+read-only even when the branch has no plan or its guide needs refreshing:
 
 ```sh
 chmod +x .ollija/hooks/post-checkout
@@ -210,7 +238,8 @@ git config core.hooksPath .ollija/hooks
 ```
 
 The hook invokes the installed `ollija` command. It skips primary and detached checkouts and
-passes Git-derived paths only as quoted argument data.
+uses the contract and template from the active revision. An upgraded CLI also treats the
+previous example hook's `OLLIJA_HOOK_NONBLOCKING_LOCK=1` invocation as a read-only lookup.
 
 ## Trust and safety
 

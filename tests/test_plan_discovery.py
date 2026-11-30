@@ -350,7 +350,7 @@ def test_explicit_escape_detached_head_and_unselected_autonomous_target_do_not_w
     assert code == 2 and result["error"] == "detached_head_requires_named_branch"
 
 
-def test_trusted_project_root_supplies_config_for_an_active_linked_worktree(
+def test_linked_worktree_uses_its_own_revision_even_with_legacy_project_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     primary = write_repository(tmp_path, branch="primary-trusted-config")
@@ -360,15 +360,21 @@ def test_trusted_project_root_supplies_config_for_an_active_linked_worktree(
 
     monkeypatch.setenv("OLLIJA_PROJECT_ROOT", str(primary))
     monkeypatch.setenv("OLLIJA_WORKTREE_CWD", str(linked))
+    assert invoke(linked)[1]["error"] == "active_worktree_has_no_project_contract"
+    import shutil
+
+    shutil.copytree(primary / ".ollija", linked / ".ollija")
+    (linked / ".ollija/templates/delivery-guide.md").write_text("linked revision")
     code, result = invoke(linked)
 
     assert code == 0
     assert result["authoritative_root"] == str(primary)
+    assert "linked revision" in Path(result["plan_path"]).read_text()
     assert result["active_worktree"] == str(linked)
     assert Path(result["plan_path"]).is_relative_to(linked / "docs" / "plans")
 
 
-def test_hook_mode_lock_contention_returns_promptly(tmp_path: Path) -> None:
+def test_old_checkout_hook_is_read_only_even_during_a_write_lock(tmp_path: Path) -> None:
     root = write_repository(tmp_path, branch="feat/hook-lock")
     holder = subprocess.Popen(
         [
@@ -409,5 +415,33 @@ def test_hook_mode_lock_contention_returns_promptly(tmp_path: Path) -> None:
         holder.stdin.close()
         holder.wait(timeout=1)
 
-    assert completed.returncode == 2
-    assert json.loads(completed.stdout)["error"] == "annotation_lock_busy_rerun_annotate_plan"
+    assert completed.returncode == 0
+    assert json.loads(completed.stdout)["status"] == "missing"
+    assert not (root / "docs/plans").exists()
+
+
+def test_lookup_preserves_stale_plan_and_child_proof_is_scoped(tmp_path: Path) -> None:
+    root = write_repository(tmp_path, branch="feat/child")
+    assert invoke(root, "--find")[1]["status"] == "missing"
+    parent = _plan(root, "parent.md", "feat/parent", marker="## Item 3\nReal user acceptance.")
+    original_parent = parent.read_bytes()
+    item = "docs/plans/parent.md#item-3"
+    code, created = invoke(root, "--roadmap-item", item)
+    assert code == 0 and created["roadmap_item"] == item
+    child = Path(created["plan_path"])
+    child.write_text(child.read_text().replace("## Ollija Delivery Guide", "old guide"))
+    original_child = child.read_bytes()
+    code, result = invoke(root, "--find")
+    assert code == 0 and result["status"] == "found" and result["roadmap_item"] == item
+    assert child.read_bytes() == original_child
+    assert invoke(root, "--check")[0] == 2
+    assert invoke(root)[1]["roadmap_item"] == item
+    assert invoke(root, "--check")[0] == 0
+    assert parent.read_bytes() == original_parent
+
+
+@pytest.mark.parametrize("reference", ["docs/plans/main.md", "../main.md#item-2", "a.md#2\nnext"])
+def test_invalid_parent_reference_never_creates_child(tmp_path: Path, reference: str) -> None:
+    root = write_repository(tmp_path, branch="feat/child")
+    assert invoke(root, "--roadmap-item", reference)[0] == 2
+    assert not (root / "docs/plans").exists()
