@@ -2,6 +2,9 @@
 
 ## 0.1.0 - Unreleased
 
+- Make checkout a read-only plan lookup, including calls from the previous example hook.
+- Load the active worktree's contract, keep delivery guidance at the foot of the plan,
+  and let child branches reference a numbered item in a pinned roadmap.
 - Start the standalone public alpha with deterministic plan annotation.
 - Include neutral project templates, an optional Git hook, and agent guidance.
 - Add idempotent project initialization with a deployment-free plan-only profile.

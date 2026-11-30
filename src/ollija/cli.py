@@ -21,6 +21,7 @@ from .annotate_plan import (
     AnnotationError,
     PlanMetadata,
     parse_plan_metadata,
+    parse_roadmap_item,
     render_annotated_plan,
 )
 from .config import ConfigError, ProjectConfig, load_project_config
@@ -84,8 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
         "annotate-plan", help="Resolve or create, validate, and annotate one shared plan."
     )
     annotate.add_argument("plan_path", nargs="?", type=Path, metavar="PLAN")
-    annotate.add_argument(
+    mode = annotate.add_mutually_exclusive_group()
+    mode.add_argument("--find", action="store_true", help="Report the branch plan without writing.")
+    mode.add_argument(
         "--check", action="store_true", help="Verify current content without writing."
+    )
+    annotate.add_argument(
+        "--roadmap-item", help="Pinned parent roadmap and item, e.g. docs/plans/launch.md#item-3."
     )
     annotate.add_argument("--workflow", help="Persist the selected workflow in plan metadata.")
     annotate.add_argument(
@@ -218,7 +224,8 @@ def _stub_name(branch: str, timestamp: str, attempt: int = 0) -> str:
 def _metadata_with_inputs(metadata: PlanMetadata, args: argparse.Namespace) -> PlanMetadata:
     if not metadata.enabled:
         if (
-            args.workflow is not None
+            args.roadmap_item is not None
+            or args.workflow is not None
             or args.delivery_target is not None
             or args.delivery_selected_by_user
             or args.delivery_route is not None
@@ -262,6 +269,9 @@ def _metadata_with_inputs(metadata: PlanMetadata, args: argparse.Namespace) -> P
     return replace(
         metadata,
         workflow=workflow,
+        roadmap_item=metadata.roadmap_item
+        if args.roadmap_item is None
+        else parse_roadmap_item(args.roadmap_item),
         delivery_target=target,
         delivery_selected_by_user=selected,
         delivery_route=route,
@@ -297,13 +307,15 @@ def _replace_metadata(content: str, original: PlanMetadata, updated: PlanMetadat
         "delivery_route": updated.delivery_route,
         "delivery_route_selected_by_user": str(updated.delivery_route_selected_by_user).lower(),
     }
+    if updated.roadmap_item is not None:
+        replacements["roadmap_item"] = _yaml_scalar(updated.roadmap_item)
     if updated.delivery_route == "staged":
         replacements["staging_transport"] = updated.staging_transport
     seen: set[str] = set()
     mapping_indent = "  "
     for index in range(start + 1, end):
         match = re.match(
-            r"^([ \t]+)(workflow|delivery_target|delivery_selected_by_user|delivery_route|delivery_route_selected_by_user|staging_transport):[^\r\n]*(\r?\n?)$",
+            r"^([ \t]+)(roadmap_item|workflow|delivery_target|delivery_selected_by_user|delivery_route|delivery_route_selected_by_user|staging_transport):[^\r\n]*(\r?\n?)$",
             lines[index],
         )
         if match:
@@ -374,7 +386,7 @@ def _resolve_plan(
     branch: str,
     *,
     write: bool,
-) -> ResolvedPlan:
+) -> ResolvedPlan | None:
     directory = _plan_directory(config, active_worktree)
     if args.plan_path is not None:
         path = _validate_explicit_path(args.plan_path, directory, active_worktree)
@@ -388,7 +400,7 @@ def _resolve_plan(
     if matches:
         return matches[0]
     if not write:
-        raise PlanDiscoveryError("plan_missing_for_branch")
+        return None
     workflow = "plan" if args.workflow is None else _line(args.workflow, option="workflow")
     target = args.delivery_target or "on-request"
     selected = args.delivery_selected_by_user
@@ -403,16 +415,15 @@ def _resolve_plan(
     raise PlanDiscoveryError("could_not_create_unique_plan_stub")
 
 
-def _lock(common_git_dir: Path, *, nonblocking: bool = False):
+def _lock(common_git_dir: Path):
     # HEAD is a stable, shared Git file. Locking it avoids persistent Ollija
     # state while making no-path creation converge across linked worktrees.
     stream = (common_git_dir / "HEAD").open("r")
     try:
-        operation = fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0)
-        fcntl.flock(stream.fileno(), operation)
-    except BlockingIOError as exc:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+    except OSError:
         stream.close()
-        raise PlanDiscoveryError("annotation_lock_busy_rerun_annotate_plan") from exc
+        raise
     return stream
 
 
@@ -423,7 +434,6 @@ def _result(
     active_worktree: Path,
     config: ProjectConfig,
     branch: str,
-    target: str,
 ) -> dict[str, str]:
     result = {
         "status": state,
@@ -432,29 +442,66 @@ def _result(
         "active_worktree": str(active_worktree),
         "authoritative_root": str(config.authority.repository_root),
         "branch": branch,
-        "delivery_target": target,
+        "delivery_target": plan.metadata.delivery_target,
         "profile": config.profile,
         "management": "enabled" if plan.metadata.enabled else "disabled",
     }
+    if plan.metadata.delivery_selected_by_user:
+        result["delivery_route"] = plan.metadata.delivery_route
+        if plan.metadata.delivery_route == "staged":
+            result["staging_transport"] = plan.metadata.staging_transport
+    if plan.metadata.roadmap_item is not None:
+        result["roadmap_item"] = plan.metadata.roadmap_item
     if config.has_delivery_profile:
         result["canonical_required_path"] = str(canonical_worktree_path(config, branch))
     return result
 
 
 def _annotate(args: argparse.Namespace, *, cwd: Path) -> dict[str, str]:
-    project_root = os.environ.get("OLLIJA_PROJECT_ROOT")
-    config = load_project_config(project_root or cwd)
+    facts = active_worktree_facts(cwd)
+    # Linked worktrees may sit inside a checkout with a different contract.
+    contract = facts.active_worktree / ".ollija" / "project.yaml"
+    if not contract.is_file():
+        raise ConfigError("active_worktree_has_no_project_contract")
+    config = load_project_config(contract)
+    # Older distributed hooks invoked annotation with this flag. Keep them
+    # read-only as well when the installed CLI is upgraded.
+    lookup = args.find or os.environ.get("OLLIJA_HOOK_NONBLOCKING_LOCK") == "1"
+    if lookup:
+        if any(
+            (
+                args.workflow,
+                args.delivery_target,
+                args.delivery_selected_by_user,
+                args.delivery_route,
+                args.delivery_route_selected_by_user,
+                args.staging_transport,
+                args.roadmap_item,
+                args.check,
+            )
+        ):
+            raise PlanDiscoveryError("lookup_does_not_accept_annotation_options")
+        plan = _resolve_plan(config, args, facts.active_worktree, facts.branch, write=False)
+        if plan is None:
+            return {"status": "missing", "result": "missing", "branch": facts.branch}
+        return _result(
+            state="found" if plan.metadata.enabled else "disabled",
+            plan=plan,
+            active_worktree=facts.active_worktree,
+            config=config,
+            branch=facts.branch,
+        )
     if config.profile == "plan-only" and (
         args.delivery_target not in {None, "on-request"} or args.delivery_selected_by_user
     ):
         raise PlanDiscoveryError("plan_only_profile_supports_on_request_delivery_only")
-    facts = active_worktree_facts(cwd)
-    hook_mode = os.environ.get("OLLIJA_HOOK_NONBLOCKING_LOCK") == "1"
-    lock_stream = None if args.check else _lock(facts.common_git_dir, nonblocking=hook_mode)
+    lock_stream = None if args.check else _lock(facts.common_git_dir)
     try:
         plan = _resolve_plan(
             config, args, facts.active_worktree, facts.branch, write=not args.check
         )
+        if plan is None:
+            raise PlanDiscoveryError("plan_missing_for_branch")
         metadata = _metadata_with_inputs(plan.metadata, args)
         if not metadata.enabled:
             return _result(
@@ -463,7 +510,6 @@ def _annotate(args: argparse.Namespace, *, cwd: Path) -> dict[str, str]:
                 active_worktree=facts.active_worktree,
                 config=config,
                 branch=facts.branch,
-                target=metadata.delivery_target,
             )
         if config.profile == "plan-only" and (
             metadata.delivery_target != "on-request" or metadata.delivery_selected_by_user
@@ -490,11 +536,10 @@ def _annotate(args: argparse.Namespace, *, cwd: Path) -> dict[str, str]:
             state = "created" if plan.created else ("updated" if changed else "unchanged")
         return _result(
             state=state,
-            plan=plan,
+            plan=replace(plan, metadata=metadata),
             active_worktree=facts.active_worktree,
             config=config,
             branch=facts.branch,
-            target=metadata.delivery_target,
         )
     finally:
         if lock_stream is not None:

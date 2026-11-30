@@ -28,6 +28,8 @@ def _git(root: Path, *args: str, env: dict[str, str] | None = None) -> None:
 
 def _linked_worktree(tmp_path: Path) -> tuple[Path, Path]:
     primary = write_repository(tmp_path, branch="primary-hook-test")
+    _git(primary, "add", ".ollija")
+    _git(primary, "commit", "-m", "Track the worktree contract")
     linked = tmp_path / "linked-worktree"
     _git(primary, "worktree", "add", "-b", "feat/hook-test", str(linked))
     return primary, linked
@@ -113,11 +115,11 @@ def test_post_checkout_uses_installed_command_with_linked_worktree_facts(
     assert result.returncode == 0
     assert result.stderr == ""
     assert log.read_text(encoding="utf-8").splitlines() == [
-        f"installed|{linked}|annotate-plan||{linked}|{primary}|1|feat/hook-test"
+        f"installed|{linked}|annotate-plan --find||{linked}|||feat/hook-test"
     ]
 
 
-def test_post_checkout_failure_is_nonblocking_and_names_trusted_recovery_path(tmp_path) -> None:
+def test_post_checkout_failure_is_nonblocking_and_identifies_the_worktree(tmp_path) -> None:
     primary, linked = _linked_worktree(tmp_path)
     log = tmp_path / "ollija.log"
     command_directory = tmp_path / "commands"
@@ -126,9 +128,9 @@ def test_post_checkout_failure_is_nonblocking_and_names_trusted_recovery_path(tm
     result = _run_hook(linked, log=log, command_directory=command_directory)
 
     assert result.returncode == 0
-    assert f'Recover with: cd -- "{linked}" && ollija annotate-plan' in result.stderr
+    assert f"Ollija lookup failed in {linked}" in result.stderr
     assert log.read_text(encoding="utf-8").splitlines() == [
-        f"installed|{linked}|annotate-plan||{linked}|{primary}|1|feat/hook-test"
+        f"installed|{linked}|annotate-plan --find||{linked}|||feat/hook-test"
     ]
 
 
@@ -138,6 +140,8 @@ def test_configured_hook_runs_during_actual_git_worktree_add(tmp_path) -> None:
     command_directory = tmp_path / "commands"
     _write_wrapper(command_directory, log=log, label="installed")
     _configure_tracked_hook(primary)
+    _git(primary, "add", ".ollija")
+    _git(primary, "commit", "-m", "Track the worktree contract")
     linked = tmp_path / "actual-linked-worktree"
 
     environment = {
@@ -155,12 +159,14 @@ def test_configured_hook_runs_during_actual_git_worktree_add(tmp_path) -> None:
     )
 
     assert log.read_text(encoding="utf-8").splitlines() == [
-        f"installed|{linked}|annotate-plan||{linked}|{primary}|1|feat/actual-hook"
+        f"installed|{linked}|annotate-plan --find||{linked}|||feat/actual-hook"
     ]
 
 
 def test_post_checkout_treats_git_values_as_literal_data(tmp_path: Path) -> None:
     primary = write_repository(tmp_path, branch="primary-literal-data")
+    _git(primary, "add", ".ollija")
+    _git(primary, "commit", "-m", "Track the worktree contract")
     linked = tmp_path / "linked$(touch injected)"
     branch = "feat/sub$(touch)"
     _git(primary, "worktree", "add", "-b", branch, str(linked))
@@ -173,7 +179,7 @@ def test_post_checkout_treats_git_values_as_literal_data(tmp_path: Path) -> None
     assert result.returncode == 0
     assert not (linked / "injected").exists()
     assert log.read_text(encoding="utf-8").splitlines() == [
-        f"installed|{linked}|annotate-plan||{linked}|{primary}|1|{branch}"
+        f"installed|{linked}|annotate-plan --find||{linked}|||{branch}"
     ]
 
 

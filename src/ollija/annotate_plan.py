@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from shlex import quote
 from string import Template
 from typing import Any
+from urllib.parse import quote as urlquote
 
 import yaml
 
@@ -34,12 +36,26 @@ class PlanMetadata:
     delivery_route: str = "staged"
     delivery_route_selected_by_user: bool = False
     staging_transport: str = "branch"
+    roadmap_item: str | None = None
 
 
 def _line(value: Any, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
         raise AnnotationError(f"ollija.{field} must be a non-empty line")
     return value.strip()
+
+
+def parse_roadmap_item(value: Any) -> str:
+    reference = _line(value, field="roadmap_item")
+    path, _, item = reference.partition("#")
+    if (
+        not item.strip()
+        or Path(path).suffix != ".md"
+        or Path(path).is_absolute()
+        or ".." in Path(path).parts
+    ):
+        raise AnnotationError("ollija.roadmap_item must be a repository-relative .md path#item")
+    return reference
 
 
 def _branch(value: Any) -> str:
@@ -107,7 +123,9 @@ def parse_plan_metadata(content: str) -> PlanMetadata:
         raise AnnotationError("direct delivery cannot specify staging_transport")
     if transport == "commit" and (not selected or not route_selected or target == "on-request"):
         raise AnnotationError("commit staging requires owner-selected delivery and route")
+    roadmap_item = raw.get("roadmap_item")
     return PlanMetadata(
+        roadmap_item=None if roadmap_item is None else parse_roadmap_item(roadmap_item),
         change_id=_line(raw.get("change_id"), field="change_id"),
         branch=_branch(raw.get("branch")),
         workflow=_line(raw.get("workflow"), field="workflow"),
@@ -269,6 +287,7 @@ def render_delivery_guide(
         raise AnnotationError(f"could not read delivery template: {config.template_path}") from exc
     values = {
         "profile": config.profile,
+        "ollija_dir_url": urlquote(os.path.relpath(config.root / ".ollija", plan_path.parent)),
         "canonical_host": config.authority.canonical_host,
         "repository_root": str(config.authority.repository_root),
         "active_worktree": str(active_worktree),
@@ -279,6 +298,13 @@ def render_delivery_guide(
         "delivery_target": metadata.delivery_target,
         "delivery_selected_by_user": str(metadata.delivery_selected_by_user).lower(),
         "delivery_route": metadata.delivery_route,
+        "delivery_scope": (
+            "on-request"
+            if not metadata.delivery_selected_by_user
+            else f"{metadata.delivery_target} (direct)"
+            if metadata.delivery_route == "direct"
+            else f"{metadata.delivery_target} (staged, {metadata.staging_transport} transport)"
+        ),
         "staging_transport": metadata.staging_transport,
         "code_failure_route": config.delivery.code_failure_route,
     }
@@ -328,20 +354,16 @@ def render_annotated_plan(
         config, plan_path=resolved_plan, active_worktree=worktree, metadata=metadata
     )
 
-    if span is None:
-        _, insertion = _frontmatter_span(original)
-        exceptions = (
-            "" if _has_delivery_exceptions(original) else "\n\n## Delivery Exceptions\n\nNone.\n"
-        )
-        annotated = original[:insertion] + guide + exceptions + original[insertion:]
-    else:
+    newline = "\r\n" if original.startswith("---\r\n") else "\n"
+    guide = guide.replace("\n", newline)
+    body = original
+    if span is not None:
         start, end = span
-        annotated = original[:start] + guide + original[end:]
-        if not _has_delivery_exceptions(annotated):
-            annotated = (
-                annotated[: len(original[:start]) + len(guide)]
-                + "\n\n## Delivery Exceptions\n\nNone.\n"
-                + annotated[len(original[:start]) + len(guide) :]
-            )
-
-    return annotated, metadata
+        if not original[end:].strip() and _has_delivery_exceptions(original[:start]):
+            return original[:start] + guide + original[end:], metadata
+        body = original[:start] + original[end:]
+    if not body.endswith(newline):
+        body += newline
+    if not _has_delivery_exceptions(body):
+        body += newline + DELIVERY_EXCEPTIONS_HEADING + newline * 2 + "None." + newline
+    return body + newline + guide + newline, metadata

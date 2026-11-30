@@ -18,6 +18,8 @@ def invoke(root: Path, *arguments: str) -> tuple[int, dict]:
 
 def test_direct_production_survives_resume_without_staging_mutations(tmp_path: Path) -> None:
     root = write_repository(tmp_path, branch="feat/independent")
+    template = root / ".ollija/templates/delivery-guide.md"
+    template.write_text(template.read_text() + "\n${delivery_actions}\n")
     code, result = invoke(
         root,
         "--delivery-target",
@@ -30,9 +32,12 @@ def test_direct_production_survives_resume_without_staging_mutations(tmp_path: P
     assert code == 0
     plan = Path(result["plan_path"])
     content = plan.read_bytes()
+    assert b"Delivery: `production (direct)`" in content
     assert b"refs/heads/main" in content
     assert b"refs/heads/staging" not in content
     assert b"Only after staging passes" not in content
+    lookup = invoke(root, "--find")[1]
+    assert lookup["delivery_route"] == "direct" and "staging_transport" not in lookup
     assert invoke(root)[1]["status"] == "unchanged"
     assert invoke(root, str(plan), "--check")[0] == 0
     assert plan.read_bytes() == content
@@ -40,6 +45,8 @@ def test_direct_production_survives_resume_without_staging_mutations(tmp_path: P
 
 def test_exact_commit_staging_does_not_require_branch_ancestry(tmp_path: Path) -> None:
     root = write_repository(tmp_path, branch="feat/commit-staging")
+    template = root / ".ollija/templates/delivery-guide.md"
+    template.write_text(template.read_text() + "\n${delivery_actions}\n")
     code, result = invoke(
         root,
         "--delivery-target",
@@ -53,10 +60,12 @@ def test_exact_commit_staging_does_not_require_branch_ancestry(tmp_path: Path) -
     )
     assert code == 0
     content = Path(result["plan_path"]).read_text()
+    assert "Delivery: `production (staged, commit transport)`" in content
     assert "without moving its branch" in content
     assert "Do not interrupt another release" in content
-    assert "refs/heads/staging" not in content
     assert "Only after staging passes" in content
+    assert "refs/heads/staging" not in content
+    assert "Owner selection recorded: `true`" in content
 
 
 @pytest.mark.parametrize("arguments", [(), ("--check",)])
@@ -133,8 +142,8 @@ def test_direct_route_can_return_to_commit_staging_with_new_selection(tmp_path: 
     )
     assert code == 0
     content = Path(result["plan_path"]).read_text()
-    assert "Only after staging passes" in content
-    assert "without moving its branch" in content
+    assert "Owner selection recorded: `true`" in content
+    assert "Delivery: `production (staged, commit transport)`" in content
     assert invoke(root, "--check")[0] == 0
 
 
