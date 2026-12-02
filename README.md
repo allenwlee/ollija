@@ -1,9 +1,11 @@
 # Ollija
 
+# Ollija (올리자) in Korean dev-speak means, "Let's deploy!"
+
 Ollija is a small command-line tool (a program run by typing commands) that helps developers and
 coding agents follow the same written plan while changing a software project. It connects each Git
 branch (a separate line of work) to one Markdown plan and checks that the plan still belongs to the
-work being done. Ollija (올리자) in Korean dev-speak means, "Let's deploy!"
+work being done. 
 
 Ollija is an early public alpha. It maintains planning guidance; it does not commit, push, deploy,
 remove worktrees, or run a persistent service.
